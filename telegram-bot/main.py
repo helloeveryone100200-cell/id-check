@@ -302,7 +302,7 @@ DEFAULT_MSGS: dict = {
     "schedule_time_prompt": "⏰ Schedule time ကို HH:MM ပုံစံဖြင့် ရိုက်ပါ (Yangon time):\nဥပမာ: 09:30\n\n(/cancel ဖြင့် ရပ်)",
     "schedule_invalid_time": "❌ HH:MM ပုံစံ မမှန်ပါ (ဥပမာ: 09:30)",
     "schedule_invalid_time_value": "❌ အချိန်မမှန်ပါ။",
-    "schedule_message_prompt": "✅ {time} (Yangon)\n\nMessage ကို ရိုက်ထည့်ပါ:",
+    "schedule_message_prompt": "✅ {time} (Yangon)\n\nစာသား Message သို့မဟုတ် Sticker ကို ပေးပို့ပါ:",
     "schedule_type_prompt": "📌 Schedule type ရွေးပါ ({time}):",
     "schedule_once_button": "1️⃣ One-time",
     "schedule_daily_button": "🔁 Every Day",
@@ -4878,6 +4878,7 @@ def _clear_schedule_pm_session(context: CallbackContext) -> None:
         "schedule_pm_group_id", "schedule_pm_action",
         "new_schedule_group_id", "new_schedule_hour", "new_schedule_minute",
         "new_schedule_message", "new_schedule_type",
+        "new_schedule_media_type", "new_schedule_file_id",
     ):
         context.user_data.pop(key, None)
 
@@ -5057,9 +5058,16 @@ async def scheduled_message_job(context: CallbackContext) -> None:
 
     for group_id in sched.get("group_ids", []):
         try:
-            await context.application.bot.send_message(
-                chat_id=int(group_id), text=sched["message"]
-            )
+            if sched.get("media_type") == "sticker" and sched.get("file_id"):
+                # Telegram uses send_sticker for static, animated and video stickers.
+                await context.application.bot.send_sticker(
+                    chat_id=int(group_id), sticker=sched["file_id"]
+                )
+            else:
+                # Keep existing text schedules fully backward compatible.
+                await context.application.bot.send_message(
+                    chat_id=int(group_id), text=sched["message"]
+                )
         except Exception as exc:
             logging.warning("Scheduled message failed for %s: %s", group_id, exc)
 
@@ -5133,6 +5141,7 @@ async def schedule_start_entry(
         for key in (
             "new_schedule_hour", "new_schedule_minute",
             "new_schedule_message", "new_schedule_type",
+            "new_schedule_media_type", "new_schedule_file_id",
         ):
             context.user_data.pop(key, None)
         context.user_data["new_schedule_group_id"] = group_id
@@ -5179,7 +5188,20 @@ async def schedule_set_time(update: Update, context: CallbackContext) -> int:
 
 async def schedule_set_message(update: Update, context: CallbackContext) -> int:
     message = update.effective_message
-    context.user_data["new_schedule_message"] = message.text if message else ""
+    if message and message.sticker:
+        # Telegram stickers have no caption field. Store the file_id separately
+        # and keep a readable placeholder for the existing schedule overview UI.
+        context.user_data["new_schedule_message"] = "[Sticker]"
+        context.user_data["new_schedule_media_type"] = "sticker"
+        context.user_data["new_schedule_file_id"] = message.sticker.file_id
+    elif message and message.text and message.text.strip():
+        context.user_data["new_schedule_message"] = message.text
+        context.user_data.pop("new_schedule_media_type", None)
+        context.user_data.pop("new_schedule_file_id", None)
+    else:
+        await _reply_custom(message, context.application.bot_data, "schedule_message_prompt",
+                            time=f"{int(context.user_data['new_schedule_hour']):02d}:{int(context.user_data['new_schedule_minute']):02d}")
+        return SCHEDULE_SET_MESSAGE
     bot_data = context.application.bot_data
     keyboard = InlineKeyboardMarkup([
         [_schedule_keyboard_button(
@@ -5250,7 +5272,10 @@ async def schedule_select_type(update: Update, context: CallbackContext) -> int:
     hour = context.user_data.pop("new_schedule_hour", None)
     minute = context.user_data.pop("new_schedule_minute", None)
     message_text = context.user_data.pop("new_schedule_message", None)
-    if hour is None or minute is None or not message_text:
+    media_type = context.user_data.pop("new_schedule_media_type", None)
+    file_id = context.user_data.pop("new_schedule_file_id", None)
+    has_content = bool(message_text) or (media_type == "sticker" and bool(file_id))
+    if hour is None or minute is None or not has_content:
         await _edit_custom(query, bot_data, "schedule_missing_data")
         _clear_schedule_pm_session(context)
         return ConversationHandler.END
@@ -5266,10 +5291,13 @@ async def schedule_select_type(update: Update, context: CallbackContext) -> int:
     schedule = {
         "hour": int(hour),
         "minute": int(minute),
-        "message": str(message_text),
+        "message": str(message_text or "[Sticker]"),
         "group_ids": [int(group_id)],
         "type": schedule_type,
     }
+    if media_type == "sticker" and file_id:
+        schedule["media_type"] = "sticker"
+        schedule["file_id"] = str(file_id)
     schedules[sched_id] = schedule
 
     try:
@@ -5874,6 +5902,9 @@ def save_schedule_to_mongo(sched_id: str, sched: dict) -> bool | None:
             "group_ids": list(sched.get("group_ids", [])),
             "type": sched.get("type", "daily"),
         }
+        if sched.get("media_type") == "sticker" and sched.get("file_id"):
+            payload["media_type"] = "sticker"
+            payload["file_id"] = str(sched["file_id"])
         db["schedules"].replace_one(
             {"_id": str(sched_id)},
             payload,
@@ -5922,6 +5953,8 @@ def load_persistent_schedules(bot_data: dict) -> None:
                 "message": str(document["message"]),
                 "group_ids": list(document.get("group_ids", [])),
                 "type": document.get("type", "daily"),
+                "media_type": document.get("media_type"),
+                "file_id": document.get("file_id"),
             }
         except (KeyError, TypeError, ValueError) as e:
             logging.warning(f"Skipping malformed MongoDB schedule: {e}")
@@ -6960,7 +6993,7 @@ def main():
         ],
         states={
             SCHEDULE_SET_TIME: [MessageHandler(filters.TEXT & ~filters.COMMAND, schedule_set_time)],
-            SCHEDULE_SET_MESSAGE: [MessageHandler(filters.TEXT & ~filters.COMMAND, schedule_set_message)],
+            SCHEDULE_SET_MESSAGE: [MessageHandler((filters.TEXT | filters.Sticker.ALL) & ~filters.COMMAND, schedule_set_message)],
             SCHEDULE_SELECT_TYPE: [CallbackQueryHandler(schedule_select_type, pattern=r'^sched_type_|^sched_cancel$')],
         },
         fallbacks=[
