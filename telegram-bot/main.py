@@ -6168,7 +6168,7 @@ async def handle_daqiang_reply(update: Update, context: CallbackContext) -> None
 
 
 GREEN_ALERT_KEYWORD_PATTERN = re.compile(
-    r"green|scam|"
+    r"green|scam|\\bkil{2,}\\b|"
     r"\bsame\s+bank\b|"
     r"\btelegram\s+direct\b|"
     r"\btg\s+direct\b|"
@@ -6182,7 +6182,7 @@ def _is_green_data_submission(text: str) -> bool:
     """Return True when a group submission contains a supported report keyword and an ID/phone-like number.
 
     Supported keywords are matched case-insensitively:
-      - green, scam
+      - green, scam, kill (including repeated trailing l characters)
       - same bank (also covers forms such as "same bank & kill...")
       - telegram direct, tg direct, or the standalone word direct
       - same id (also covers forms such as "same id & kill" and "same id kill")
