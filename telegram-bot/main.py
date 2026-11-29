@@ -6168,7 +6168,7 @@ async def handle_daqiang_reply(update: Update, context: CallbackContext) -> None
 
 
 GREEN_ALERT_KEYWORD_PATTERN = re.compile(
-    r"green|scam|\\bkil{2,}\\b|"
+    r"green|scam|\bkil{2,}\b|"
     r"\bsame\s+bank\b|"
     r"\btelegram\s+direct\b|"
     r"\btg\s+direct\b|"
