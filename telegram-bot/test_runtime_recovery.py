@@ -16,6 +16,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
         self.original_notify = bot._notify_admins_of_repeated_failure
         self.original_shutdown = bot._shutdown_requested
         self.original_started = bot._application_started
+        self.original_started_at = bot._application_started_at
         self.original_active_application = bot._active_application
         bot.TOKEN = "123456:TEST_TOKEN_FOR_RUNTIME_RECOVERY_TEST"
         bot._RESTART_DELAYS_SECONDS = (0,)
@@ -28,6 +29,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
         bot._notify_admins_of_repeated_failure = self.original_notify
         bot._shutdown_requested = self.original_shutdown
         bot._application_started = self.original_started
+        bot._application_started_at = self.original_started_at
         bot._active_application = self.original_active_application
 
     def test_unexpected_polling_failure_retries_then_honors_shutdown(self):
@@ -53,6 +55,20 @@ class RuntimeRecoveryTests(unittest.TestCase):
 
         bot.main = always_fail
         with self.assertRaisesRegex(RuntimeError, "simulated startup failure"):
+            bot.run_with_recovery()
+        self.assertEqual(len(calls), bot._MAX_CONSECUTIVE_FAILURES)
+
+    def test_rapid_crashes_after_startup_still_reach_recovery_limit(self):
+        calls = []
+
+        def starts_then_fails():
+            calls.append(True)
+            bot._application_started = True
+            bot._application_started_at = bot.time_module.monotonic()
+            raise RuntimeError("simulated rapid post-start crash")
+
+        bot.main = starts_then_fails
+        with self.assertRaisesRegex(RuntimeError, "simulated rapid post-start crash"):
             bot.run_with_recovery()
         self.assertEqual(len(calls), bot._MAX_CONSECUTIVE_FAILURES)
 
