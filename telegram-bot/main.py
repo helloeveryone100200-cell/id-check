@@ -4,6 +4,8 @@ import io
 import math
 import logging
 import asyncio
+import signal
+import time as time_module
 import secrets
 from collections.abc import Mapping
 from html import escape as html_escape
@@ -7268,9 +7270,136 @@ def main():
 
     application.add_error_handler(error_handler)
 
-    application.run_polling(poll_interval=1.0, drop_pending_updates=True, timeout=30)
+    global _active_application
+    _active_application = application
+    try:
+        # Signal handling is owned by the recovery supervisor below. PTB still
+        # performs its normal graceful stop sequence via stop_running().
+        application.run_polling(
+            poll_interval=1.0,
+            drop_pending_updates=True,
+            timeout=30,
+            stop_signals=None,
+        )
+    finally:
+        _active_application = None
+    return True
+
+
+# ============================================================
+# PROCESS LIFECYCLE / RECOVERY
+# ============================================================
+
+_shutdown_requested = False
+_active_application = None
+_MAX_CONSECUTIVE_FAILURES = 5
+_RESTART_DELAYS_SECONDS = (5, 10, 20, 40, 60)
+
+
+def _handle_shutdown_signal(signum, _frame):
+    """Log platform termination signals and let PTB shut down gracefully."""
+    global _shutdown_requested
+    _shutdown_requested = True
+    try:
+        signal_name = signal.Signals(signum).name
+    except (ValueError, AttributeError):
+        signal_name = str(signum)
+    logger.warning(
+        "Received process shutdown signal %s; stopping Telegram application gracefully.",
+        signal_name,
+    )
+    application = _active_application
+    if application is not None:
+        try:
+            application.stop_running()
+        except Exception:
+            logger.exception("Could not request graceful Telegram application stop.")
+
+
+def run_with_recovery():
+    """
+    Restart the polling application after unexpected exceptions or returns.
+    Platform termination signals are never swallowed or restarted.
+    """
+    global _shutdown_requested
+    _shutdown_requested = False
+
+    watched_signals = (signal.SIGTERM, signal.SIGINT)
+    previous_handlers = {}
+    for signum in watched_signals:
+        try:
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, _handle_shutdown_signal)
+        except (ValueError, OSError):
+            logger.warning("Could not register handler for signal %s.", signum)
+
+    consecutive_failures = 0
+    try:
+        while not _shutdown_requested:
+            if not TOKEN:
+                logger.critical("BOT_TOKEN is not set; refusing to enter recovery loop.")
+                return 1
+
+            try:
+                completed = main()
+                if _shutdown_requested:
+                    break
+                if completed is False:
+                    logger.critical("Bot startup was aborted; recovery loop will not retry.")
+                    return 1
+
+                # run_polling() is expected to block until a shutdown signal.
+                # A normal return without such a signal is therefore unexpected.
+                raise RuntimeError(
+                    "Telegram polling stopped unexpectedly without SIGTERM/SIGINT."
+                )
+            except Exception:
+                if _shutdown_requested:
+                    break
+                consecutive_failures += 1
+                logger.exception(
+                    "Telegram application terminated unexpectedly "
+                    "(consecutive_failure=%s/%s).",
+                    consecutive_failures,
+                    _MAX_CONSECUTIVE_FAILURES,
+                )
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    logger.critical(
+                        "Recovery limit reached after %s consecutive failures; "
+                        "exiting so the hosting platform can report/restart the process.",
+                        consecutive_failures,
+                    )
+                    raise
+
+                delay_index = min(
+                    consecutive_failures - 1,
+                    len(_RESTART_DELAYS_SECONDS) - 1,
+                )
+                delay = _RESTART_DELAYS_SECONDS[delay_index]
+                logger.warning(
+                    "Restarting Telegram application in %s seconds.",
+                    delay,
+                )
+                # Sleep in short intervals so a Render SIGTERM is handled promptly.
+                deadline = time_module.monotonic() + delay
+                while not _shutdown_requested:
+                    remaining = deadline - time_module.monotonic()
+                    if remaining <= 0:
+                        break
+                    time_module.sleep(min(1.0, remaining))
+            else:
+                consecutive_failures = 0
+    finally:
+        for signum, previous in previous_handlers.items():
+            try:
+                signal.signal(signum, previous)
+            except (ValueError, OSError):
+                logger.warning("Could not restore handler for signal %s.", signum)
+
+    logger.info("Bot process shutdown completed cleanly.")
+    return 0
 
 
 if __name__ == '__main__':
     keep_alive()
-    main()
+    raise SystemExit(run_with_recovery())
