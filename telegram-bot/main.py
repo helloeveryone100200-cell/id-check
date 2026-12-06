@@ -6804,7 +6804,7 @@ async def auto_clear_job(context: CallbackContext) -> None:
 # ============================================================
 
 async def post_init(application: Application) -> None:
-    global _application_started
+    global _application_started, _recovery_incident_active
     # Restore MongoDB-backed settings and schedules before rebuilding jobs.
     load_bot_config_from_mongo(application.bot_data)
     load_persistent_schedules(application.bot_data)
@@ -6856,6 +6856,16 @@ async def post_init(application: Application) -> None:
 
     _application_started = True
     logging.info("Telegram application startup completed; recovery failure counter reset.")
+    if _recovery_incident_active:
+        for admin_id in ADMIN_IDS:
+            try:
+                await application.bot.send_message(
+                    chat_id=admin_id,
+                    text="Bot recovery successful. Telegram polling and scheduled jobs have started again.",
+                )
+            except Exception as exc:
+                logging.warning("Could not send recovery-success notice to admin %s: %s", admin_id, exc)
+        _recovery_incident_active = False
 
 
 # ============================================================
@@ -7300,6 +7310,7 @@ def main():
 _shutdown_requested = False
 _active_application = None
 _application_started = False
+_recovery_incident_active = False
 _MAX_CONSECUTIVE_FAILURES = 5
 _RESTART_DELAYS_SECONDS = (5, 10, 20, 40, 60)
 
@@ -7324,12 +7335,39 @@ def _handle_shutdown_signal(signum, _frame):
             logger.exception("Could not request graceful Telegram application stop.")
 
 
+def _notify_admins_of_repeated_failure(failure_count: int) -> None:
+    """Send one best-effort alert per recovery incident without blocking the event loop."""
+    if not TOKEN:
+        return
+    api_url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    message = (
+        "Bot runtime recovery is still failing. "
+        f"Consecutive failures: {failure_count}. "
+        "Automatic retries are continuing with increasing delays."
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            response = requests.post(
+                api_url,
+                json={"chat_id": admin_id, "text": message},
+                timeout=(5, 10),
+            )
+            if not response.ok:
+                logger.warning(
+                    "Recovery alert was not delivered to admin %s (HTTP %s).",
+                    admin_id,
+                    response.status_code,
+                )
+        except requests.RequestException as exc:
+            logger.warning("Recovery alert request failed for admin %s: %s", admin_id, exc)
+
+
 def run_with_recovery():
     """
     Restart the polling application after unexpected exceptions or returns.
     Platform termination signals are never swallowed or restarted.
     """
-    global _shutdown_requested, _application_started
+    global _shutdown_requested, _application_started, _recovery_incident_active
     _shutdown_requested = False
     _application_started = False
 
@@ -7369,6 +7407,9 @@ def run_with_recovery():
                 if _application_started:
                     consecutive_failures = 0
                 consecutive_failures += 1
+                _recovery_incident_active = True
+                if consecutive_failures == 2:
+                    _notify_admins_of_repeated_failure(consecutive_failures)
                 logger.exception(
                     "Telegram application terminated unexpectedly "
                     "(consecutive_failure=%s/%s).",
