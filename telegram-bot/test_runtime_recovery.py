@@ -16,6 +16,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
         self.original_notify = bot._notify_admins_of_repeated_failure
         self.original_shutdown = bot._shutdown_requested
         self.original_started = bot._application_started
+        self.original_active_application = bot._active_application
         bot.TOKEN = "123456:TEST_TOKEN_FOR_RUNTIME_RECOVERY_TEST"
         bot._RESTART_DELAYS_SECONDS = (0,)
         bot._notify_admins_of_repeated_failure = lambda _count: None
@@ -27,6 +28,7 @@ class RuntimeRecoveryTests(unittest.TestCase):
         bot._notify_admins_of_repeated_failure = self.original_notify
         bot._shutdown_requested = self.original_shutdown
         bot._application_started = self.original_started
+        bot._active_application = self.original_active_application
 
     def test_unexpected_polling_failure_retries_then_honors_shutdown(self):
         calls = []
