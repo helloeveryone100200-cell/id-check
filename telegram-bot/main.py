@@ -6804,7 +6804,7 @@ async def auto_clear_job(context: CallbackContext) -> None:
 # ============================================================
 
 async def post_init(application: Application) -> None:
-    global _application_started, _recovery_incident_active
+    global _application_started, _application_started_at, _recovery_incident_active
     # Restore MongoDB-backed settings and schedules before rebuilding jobs.
     load_bot_config_from_mongo(application.bot_data)
     load_persistent_schedules(application.bot_data)
@@ -6855,7 +6855,8 @@ async def post_init(application: Application) -> None:
             )
 
     _application_started = True
-    logging.info("Telegram application startup completed; recovery failure counter reset.")
+    _application_started_at = time_module.monotonic()
+    logging.info("Telegram application startup completed; recovery stability timer started.")
     if _recovery_incident_active:
         for admin_id in ADMIN_IDS:
             try:
@@ -7310,8 +7311,10 @@ def main():
 _shutdown_requested = False
 _active_application = None
 _application_started = False
+_application_started_at = None
 _recovery_incident_active = False
 _MAX_CONSECUTIVE_FAILURES = 5
+_STABLE_RUNTIME_SECONDS = 300
 _RESTART_DELAYS_SECONDS = (5, 10, 20, 40, 60)
 
 
@@ -7367,9 +7370,10 @@ def run_with_recovery():
     Restart the polling application after unexpected exceptions or returns.
     Platform termination signals are never swallowed or restarted.
     """
-    global _shutdown_requested, _application_started, _recovery_incident_active
+    global _shutdown_requested, _application_started, _application_started_at, _recovery_incident_active
     _shutdown_requested = False
     _application_started = False
+    _application_started_at = None
 
     watched_signals = (signal.SIGTERM, signal.SIGINT)
     previous_handlers = {}
@@ -7389,6 +7393,7 @@ def run_with_recovery():
 
             try:
                 _application_started = False
+                _application_started_at = None
                 completed = main()
                 if _shutdown_requested:
                     break
@@ -7404,8 +7409,16 @@ def run_with_recovery():
             except Exception:
                 if _shutdown_requested:
                     break
-                if _application_started:
-                    consecutive_failures = 0
+                if _application_started and _application_started_at is not None:
+                    runtime_seconds = time_module.monotonic() - _application_started_at
+                    if runtime_seconds >= _STABLE_RUNTIME_SECONDS:
+                        consecutive_failures = 0
+                    else:
+                        logger.warning(
+                            "Application stopped after only %.1f seconds; "
+                            "keeping the consecutive-failure count.",
+                            runtime_seconds,
+                        )
                 consecutive_failures += 1
                 _recovery_incident_active = True
                 if consecutive_failures == 2:
