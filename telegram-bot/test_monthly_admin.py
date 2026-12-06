@@ -567,7 +567,7 @@ class GreenAlertSubmissionMatcherTests(unittest.TestCase):
     def test_unlisted_phrase_does_not_count_even_with_phone_number(self):
         self.assertFalse(
             bot._is_green_data_submission(
-                "same account & kill\nPhone number - 09123456789"
+                "same account\nPhone number - 09123456789"
             )
         )
 

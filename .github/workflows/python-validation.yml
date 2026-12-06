@@ -32,6 +32,9 @@ jobs:
         run: |
           python -m py_compile bot.py telegram-bot/main.py telegram-bot/web_server.py
 
+      - name: Test runtime recovery and graceful shutdown
+        run: python -m unittest discover -s telegram-bot -p "test_runtime_recovery.py"
+
       - name: Test Monthly Total Khaifa counting and deletion
         run: python -m unittest discover -s telegram-bot -p "test_monthly_total.py"
 
@@ -41,6 +44,7 @@ jobs:
         run: python -m unittest discover -s telegram-bot -p "test_monthly_admin.py"
 
       - name: Smoke-test handler registration and group keyboards
+        if: always()
         env:
           BOT_TOKEN: "123456:TEST_TOKEN_FOR_HANDLER_SMOKE_TEST"
         run: |
