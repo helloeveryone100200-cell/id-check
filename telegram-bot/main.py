@@ -7271,6 +7271,9 @@ def main():
     application.add_error_handler(error_handler)
 
     global _active_application
+    if _shutdown_requested:
+        logger.info("Shutdown was requested during startup; skipping polling startup.")
+        return False
     _active_application = application
     try:
         # Signal handling is owned by the recovery supervisor below. PTB still
