@@ -6804,6 +6804,7 @@ async def auto_clear_job(context: CallbackContext) -> None:
 # ============================================================
 
 async def post_init(application: Application) -> None:
+    global _application_started
     # Restore MongoDB-backed settings and schedules before rebuilding jobs.
     load_bot_config_from_mongo(application.bot_data)
     load_persistent_schedules(application.bot_data)
@@ -6852,6 +6853,9 @@ async def post_init(application: Application) -> None:
             logging.warning(
                 "Could not set admin command menu for %s: %s", admin_id, exc
             )
+
+    _application_started = True
+    logging.info("Telegram application startup completed; recovery failure counter reset.")
 
 
 # ============================================================
@@ -7295,6 +7299,7 @@ def main():
 
 _shutdown_requested = False
 _active_application = None
+_application_started = False
 _MAX_CONSECUTIVE_FAILURES = 5
 _RESTART_DELAYS_SECONDS = (5, 10, 20, 40, 60)
 
@@ -7324,8 +7329,9 @@ def run_with_recovery():
     Restart the polling application after unexpected exceptions or returns.
     Platform termination signals are never swallowed or restarted.
     """
-    global _shutdown_requested
+    global _shutdown_requested, _application_started
     _shutdown_requested = False
+    _application_started = False
 
     watched_signals = (signal.SIGTERM, signal.SIGINT)
     previous_handlers = {}
@@ -7344,6 +7350,7 @@ def run_with_recovery():
                 return 1
 
             try:
+                _application_started = False
                 completed = main()
                 if _shutdown_requested:
                     break
@@ -7359,6 +7366,8 @@ def run_with_recovery():
             except Exception:
                 if _shutdown_requested:
                     break
+                if _application_started:
+                    consecutive_failures = 0
                 consecutive_failures += 1
                 logger.exception(
                     "Telegram application terminated unexpectedly "
